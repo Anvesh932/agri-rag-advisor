@@ -199,6 +199,11 @@ Farmer sees: answer in their language + cited sources + guardrail flags
   purpose-built test set; my local harness uses 3 reference answers, so the
   BLEU comparison is apples-to-oranges. The right next step is a proper test
   set or semantic metrics like BERTScore."
+- **Every harness run is now tracked in MLflow** (`mlruns/`, experiment
+  `agri-rag-advisor`): params (model, query set), metrics (BLEU-4 / ROUGE-L /
+  EM) and a per-query predictions artifact. Browse with
+  `mlflow ui --backend-store-uri ./mlruns`. So "which model scored what,
+  under which settings" is a query, not a memory exercise.
 
 ## 15. Likely interview questions & crisp answers
 

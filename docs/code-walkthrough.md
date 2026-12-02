@@ -607,6 +607,44 @@ Fast suite: ~30 s. Slow suite adds model downloads/loads; runs on demand via
 
 ---
 
+## A15. `evaluation/run_eval.py` — the eval harness + MLflow experiment tracking
+
+```
+python run_eval.py --model mistral-7b
+        │
+        ▼
+for each query in sample_queries.json:
+    POST /query {question, lang: "en", model}   → generated answer
+        │
+        ▼
+metrics via HF `evaluate`: BLEU-4 (n-gram precision + brevity penalty),
+ROUGE-L (LCS overlap), Exact Match (normalized string equality)
+        │
+        ▼
+MLflow run (tracking URI ./mlruns, experiment "agri-rag-advisor")
+    params:  model, api, query_set, n_queries
+    metrics: bleu4, rouge_l, exact_match
+    artifact: per-query {question, reference, prediction} JSON
+        │
+        ▼
+mlflow ui --backend-store-uri ./mlruns   → compare runs side by side
+```
+
+- **Why track at all:** the dissertation benchmark table was a one-off
+  console print — settings that produced each row lived in the operator's
+  head. Each run now persists its config + metrics, so "which model, which
+  retrieval weights, which corpus version" is always answerable.
+- **Opt-in/opt-out:** tracking is on by default when `mlflow` is installed
+  (it's in `requirements.txt`); `--no-track` skips it, and a missing mlflow
+  install degrades gracefully to console-only with a hint.
+- **Local file store** (`mlruns/`, gitignored): zero cloud accounts needed;
+  `mlflow ui` opens the comparison dashboard locally.
+- **Per-query artifact:** every run stores the raw question/reference/
+  prediction triplets, so a suspicious metric can always be traced back to
+  the answers that produced it.
+
+---
+
 # PART B — FRONTEND (slightly less detailed)
 
 ## B1. `frontend/src/api.js` — the transport layer

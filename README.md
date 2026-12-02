@@ -97,8 +97,17 @@ docker compose up --build
 Local (Ollama) numbers vs the dissertation benchmark: see `docs/eval-results.md`.
 
 ```bash
-python evaluation/evaluate.py --queries evaluation/sample_queries.json
+python evaluation/run_eval.py --queries evaluation/sample_queries.json
 ```
+
+Every run is tracked as an MLflow experiment (params, BLEU-4 / ROUGE-L / EM,
+per-query predictions artifact in `mlruns/`), so model comparisons are recorded:
+
+```bash
+mlflow ui --backend-store-uri ./mlruns   # browse runs at http://localhost:5000
+```
+
+Disable tracking for a run with `--no-track`.
 
 ### Reported benchmarks from the dissertation (NOT measured by this repo)
 

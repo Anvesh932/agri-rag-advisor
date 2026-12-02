@@ -512,6 +512,13 @@ Code: `backend/app/main.py`, `backend/app/config.py`.
   reference sentences and computes cosine similarity per token pair —
   *semantic* matching that tolerates paraphrase; the right fix for our
   single-reference setup.
+- **Experiment tracking (MLflow)**: each harness run logs its config
+  (model, api, query set, n_queries) and metrics (bleu4, rouge_l,
+  exact_match) to a local `mlruns/` store, plus a per-question
+  predictions artifact for auditing. Purpose: benchmark tables must be
+  reproducible and comparable — "what changed between two scores" should
+  never depend on memory. `mlflow ui --backend-store-uri ./mlruns`
+  renders the comparison dashboard.
 
 ---
 
