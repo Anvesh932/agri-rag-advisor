@@ -1,0 +1,111 @@
+%% agri-rag-advisor — mermaid sources (docs/diagrams/architecture.html)
+%% View 1 · System architecture
+
+flowchart TB
+    subgraph Client["Client — browser :5173"]
+        SPA["React + Vite UI<br/>chat · language and model pickers<br/>MediaRecorder voice capture"]
+    end
+    subgraph Edge["Delivery"]
+        NG["nginx or Vite proxy<br/>strips the /api prefix"]
+    end
+    subgraph Backend["FastAPI backend :8000"]
+        direction LR
+        API["API routes<br/>/query · /transcribe · /health"]
+        TR["translate.py<br/>NLLB-200 600M<br/>en · hi · bn · ta"]
+        RT["retrieval.py<br/>hybrid retriever"]
+        GR["guardrails.py<br/>temporal · niche · bias"]
+        LLM["llm.py<br/>provider router"]
+        GLO["glossary.py<br/>22 agri terms × 3 langs"]
+        WSX["transcribe.py<br/>upload validation"]
+    end
+    subgraph Models["Local model runtime"]
+        direction LR
+        OL["Ollama :11434<br/>llama3.2-3b · mistral-7b"]
+        WH["faster-whisper small<br/>cpu · int8"]
+    end
+    subgraph Stores["Data stores"]
+        direction LR
+        FI[("faiss.index<br/>22874 × 384 · exact IP")]
+        BM[("bm25.pkl")]
+        ME[("meta.jsonl")]
+        RD[("Redis<br/>answer cache · 24 h TTL")]
+    end
+    subgraph Offline["Offline pipeline — run once per corpus"]
+        direction LR
+        FETCH["fetch_agris.py<br/>AGRIS ODS · South Asia<br/>19562 records"] --> PRE["preprocess.py<br/>SpaCy tokenize<br/>200-token chunks · 50 overlap"]
+        PRE --> BUILD["build_faiss_index.py<br/>MiniLM embeddings<br/>FAISS + BM25 + meta"]
+    end
+
+    SPA -->|"JSON question · lang · model · region"| NG
+    SPA -->|"webm multipart"| NG
+    NG --> API
+    API --> TR
+    TR --> RT
+    RT -->|"dense cosine"| FI
+    RT -->|"sparse tokens"| BM
+    FI -.->|"row i = line i"| ME
+    RT --> GR
+    GR --> LLM
+    LLM -->|"localhost 11434"| OL
+    LLM -.->|"cache hit skips generation"| RD
+    LLM --> TR
+    TR --> GLO
+    API --> WSX --> WH
+    BUILD --> FI
+    BUILD --> BM
+    BUILD --> ME
+
+    classDef store fill:#7dd3fc1f,stroke:#7dd3fc,stroke-width:1.2px;
+    classDef model fill:#fbbf241f,stroke:#fbbf24,stroke-width:1.2px;
+    class FI,BM,ME,RD store;
+    class OL,WH model;
+
+%% View 2 · Hybrid retrieval — the fusion algorithm
+
+flowchart TB
+    Q["english query"]:::root
+    Q --> EQ["MiniLM-L6 encode<br/>384-d · unit length"]
+    Q --> TK["SpaCy tokenize<br/>numbers and agri terms kept"]
+    EQ --> DENSE["FAISS IndexFlatIP<br/>top 25 by inner product ≈ cosine"]:::store
+    TK --> SPARSE["BM25Okapi<br/>scores all 22874 chunks<br/>argsort → top 25"]:::store
+    DENSE --> N1["min-max normalize to 0-1<br/>over fetched candidates"]
+    SPARSE --> N2["min-max normalize to 0-1<br/>over fetched candidates"]
+    N1 --> FUSE["weighted accumulation<br/>0.7 × dense + 0.3 × sparse<br/>shared chunks get both terms"]:::fuse
+    N2 --> FUSE
+    FUSE --> SORT["sort descending"]
+    SORT --> FILTER["region filter · year floor"]
+    FILTER --> TOPK["top 5 chunks with fused scores"]:::root
+
+    classDef store fill:#7dd3fc1f,stroke:#7dd3fc,stroke-width:1.2px;
+    classDef fuse fill:#34d3991f,stroke:#34d399,stroke-width:1.2px;
+    classDef root fill:#60a5fa1f,stroke:#60a5fa,stroke-width:1.2px;
+    class DENSE,SPARSE store;
+    class FUSE fuse;
+    class Q,TOPK root;
+
+%% View 3 · /query request lifecycle
+
+sequenceDiagram
+    autonumber
+    participant F as Farmer browser
+    participant A as FastAPI /query
+    participant N as NLLB-200
+    participant R as Hybrid retriever + guardrails
+    participant C as Redis
+    participant O as Ollama llama3.2-3b
+    participant X as Glossary
+    F->>A: question · lang · model · region
+    A->>N: translate question to English
+    A->>R: search English query
+    R-->>A: filtered top-5 chunks + flags
+    A->>C: sha256 question+lang+model+region
+    alt cache hit
+        C-->>A: previous English answer
+    else cache miss
+        A->>O: SYSTEM_PROMPT + evidence block
+        O-->>A: grounded English answer
+        A->>C: store · TTL 24 h
+    end
+    A->>N: translate answer to lang
+    A->>X: replace code-mixed agri terms
+    A-->>F: answer + sources + guardrail flags

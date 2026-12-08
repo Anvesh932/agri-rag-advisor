@@ -1,5 +1,11 @@
 # Agri-RAG Advisor — architecture
 
+> Visual diagrams: [`docs/diagrams/architecture.html`](architecture.html) —
+> system architecture, the hybrid-fusion retrieval algorithm, and the
+> `/query` request lifecycle. Mermaid source in
+> [`architecture.mmd`](architecture.mmd). The whole-repo concept map is
+> [`../../graphify-out/graph.html`](../../graphify-out/graph.html).
+
 Runtime request path, offline index build, and data stores for the hybrid
 RAG agricultural advisor. Boundary: one user's laptop (Ollama local, free);
 no paid services on the default path.

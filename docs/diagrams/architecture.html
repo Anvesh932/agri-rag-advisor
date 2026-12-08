@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agri-rag-advisor — Architecture Diagrams</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<style>
+  :root {
+    --fg: #e5e7eb; --muted: #9ca3af; --accent: #60a5fa; --border: #374151;
+    --card: #ffffff08; --good: #34d399; --warn: #fbbf24; --store: #7dd3fc;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --fg: #1f2937; --muted: #6b7280; --accent: #2563eb; --border: #d1d5db;
+            --card: #00000006; --good: #059669; --warn: #b45309; --store: #0284c7; }
+  }
+  html, body { margin: 0; padding: 0; background: transparent; color: var(--fg);
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 8px 48px; }
+  h1 { font-size: 24px; margin: 32px 0 4px; letter-spacing: -0.02em; }
+  h2 { font-size: 16px; margin: 44px 0 4px; color: var(--accent); }
+  p.sub { color: var(--muted); font-size: 13px; margin: 0 0 12px; line-height: 1.6; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
+  .chip { font-size: 12px; color: var(--muted); border: 1px solid var(--border);
+    border-radius: 999px; padding: 3px 10px; display: inline-flex; gap: 6px;
+    align-items: center; background: var(--card); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .diagram { border: 1px solid var(--border); border-radius: 12px; padding: 18px;
+    overflow-x: auto; background: var(--card); }
+  .legend { font-size: 13px; line-height: 1.7; color: var(--muted); margin-top: 10px; }
+  .legend b { color: var(--fg); }
+  ul { margin: 6px 0 0 18px; padding: 0; }
+  li { margin: 4px 0; }
+  code { background: color-mix(in srgb, var(--fg) 8%, transparent); border-radius: 4px;
+    padding: 1px 5px; font-size: 12px; }
+  .foot { margin-top: 48px; color: var(--muted); font-size: 12px;
+    border-top: 1px solid var(--border); padding-top: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="chips">
+    <span class="chip"><span class="dot" style="background:var(--accent)"></span>FastAPI backend</span>
+    <span class="chip"><span class="dot" style="background:var(--store)"></span>Data stores</span>
+    <span class="chip"><span class="dot" style="background:var(--warn)"></span>Local model runtime</span>
+    <span class="chip"><span class="dot" style="background:var(--good)"></span>Free / local, $0 cold path</span>
+  </div>
+
+  <h1>agri-rag-advisor — architecture diagrams</h1>
+  <p class="sub">Three views: system architecture, the hybrid-fusion retrieval algorithm,
+  and the <code>/query</code> request lifecycle. Mermaid sources live in
+  <a href="architecture.mmd" style="color:var(--accent)">architecture.mmd</a>; the plain-Markdown
+  version is <a href="architecture.md" style="color:var(--accent)">architecture.md</a>.</p>
+
+  <h2>1 · System architecture</h2>
+  <p class="sub">Free local stack: Ollama generates, NLLB translates, Whisper transcribes — no paid APIs on the default path.</p>
+  <div class="diagram"><pre class="mermaid">
+flowchart TB
+    subgraph Client["Client — browser :5173"]
+        SPA["React + Vite UI<br/>chat · language and model pickers<br/>MediaRecorder voice capture"]
+    end
+    subgraph Edge["Delivery"]
+        NG["nginx or Vite proxy<br/>strips the /api prefix"]
+    end
+    subgraph Backend["FastAPI backend :8000"]
+        direction LR
+        API["API routes<br/>/query · /transcribe · /health"]
+        TR["translate.py<br/>NLLB-200 600M<br/>en · hi · bn · ta"]
+        RT["retrieval.py<br/>hybrid retriever"]
+        GR["guardrails.py<br/>temporal · niche · bias"]
+        LLM["llm.py<br/>provider router"]
+        GLO["glossary.py<br/>22 agri terms × 3 langs"]
+        WSX["transcribe.py<br/>upload validation"]
+    end
+    subgraph Models["Local model runtime"]
+        direction LR
+        OL["Ollama :11434<br/>llama3.2-3b · mistral-7b"]
+        WH["faster-whisper small<br/>cpu · int8"]
+    end
+    subgraph Stores["Data stores"]
+        direction LR
+        FI[("faiss.index<br/>22874 × 384 · exact IP")]
+        BM[("bm25.pkl")]
+        ME[("meta.jsonl")]
+        RD[("Redis<br/>answer cache · 24 h TTL")]
+    end
+    subgraph Offline["Offline pipeline — run once per corpus"]
+        direction LR
+        FETCH["fetch_agris.py<br/>AGRIS ODS · South Asia<br/>19562 records"] --> PRE["preprocess.py<br/>SpaCy tokenize<br/>200-token chunks · 50 overlap"]
+        PRE --> BUILD["build_faiss_index.py<br/>MiniLM embeddings<br/>FAISS + BM25 + meta"]
+    end
+
+    SPA -->|"JSON question · lang · model · region"| NG
+    SPA -->|"webm multipart"| NG
+    NG --> API
+    API --> TR
+    TR --> RT
+    RT -->|"dense cosine"| FI
+    RT -->|"sparse tokens"| BM
+    FI -.->|"row i = line i"| ME
+    RT --> GR
+    GR --> LLM
+    LLM -->|"localhost 11434"| OL
+    LLM -.->|"cache hit skips generation"| RD
+    LLM --> TR
+    TR --> GLO
+    API --> WSX --> WH
+    BUILD --> FI
+    BUILD --> BM
+    BUILD --> ME
+
+    classDef store fill:#7dd3fc1f,stroke:#7dd3fc,stroke-width:1.2px;
+    classDef model fill:#fbbf241f,stroke:#fbbf24,stroke-width:1.2px;
+    class FI,BM,ME,RD store;
+    class OL,WH model;
+  </pre></div>
+  <div class="legend">
+    <b>Legend:</b> solid arrow = synchronous call · dotted arrow = lookup or shortcut, not a call ·
+    blue = data stores · amber = local model runtimes. The online path never touches the
+    offline pipeline; it only reads the three index files it leaves behind.
+  </div>
+
+  <h2>2 · Hybrid retrieval — the fusion algorithm</h2>
+  <p class="sub">The project's core trick: two retrievers with incompatible score scales, reconciled by min-max normalization over the same candidate set, then weighted fusion where agreement between legs boosts rank.</p>
+  <div class="diagram"><pre class="mermaid">
+flowchart TB
+    Q["english query"]:::root
+    Q --> EQ["MiniLM-L6 encode<br/>384-d · unit length"]
+    Q --> TK["SpaCy tokenize<br/>numbers and agri terms kept"]
+    EQ --> DENSE["FAISS IndexFlatIP<br/>top 25 by inner product ≈ cosine"]:::store
+    TK --> SPARSE["BM25Okapi<br/>scores all 22874 chunks<br/>argsort → top 25"]:::store
+    DENSE --> N1["min-max normalize to 0-1<br/>over fetched candidates"]
+    SPARSE --> N2["min-max normalize to 0-1<br/>over fetched candidates"]
+    N1 --> FUSE["weighted accumulation<br/>0.7 × dense + 0.3 × sparse<br/>shared chunks get both terms"]:::fuse
+    N2 --> FUSE
+    FUSE --> SORT["sort descending"]
+    SORT --> FILTER["region filter · year floor"]
+    FILTER --> TOPK["top 5 chunks with fused scores"]:::root
+
+    classDef store fill:#7dd3fc1f,stroke:#7dd3fc,stroke-width:1.2px;
+    classDef fuse fill:#34d3991f,stroke:#34d399,stroke-width:1.2px;
+    classDef root fill:#60a5fa1f,stroke:#60a5fa,stroke-width:1.2px;
+    class DENSE,SPARSE store;
+    class FUSE fuse;
+    class Q,TOPK root;
+  </pre></div>
+  <div class="legend">
+    <b>Why normalize:</b> cosine lives in 0–1; BM25 routinely exceeds 30. Fusing raw scores
+    would let BM25 own every rank. Min-max is computed <b>per query</b> over the candidates
+    actually fetched — so the 25-candidate over-fetch depth is part of the algorithm's
+    correctness, not just a performance knob.
+  </div>
+
+  <h2>3 · /query request lifecycle</h2>
+  <p class="sub">Five steps: translate in → retrieve + guard → generate (cache-checked) → translate back → glossary fix. Sources and guardrail flags travel with the answer.</p>
+  <div class="diagram"><pre class="mermaid">
+sequenceDiagram
+    autonumber
+    participant F as Farmer browser
+    participant A as FastAPI /query
+    participant N as NLLB-200
+    participant R as Hybrid retriever + guardrails
+    participant C as Redis
+    participant O as Ollama llama3.2-3b
+    participant X as Glossary
+    F->>A: question · lang · model · region
+    A->>N: translate question to English
+    A->>R: search English query
+    R-->>A: filtered top-5 chunks + flags
+    A->>C: sha256 question+lang+model+region
+    alt cache hit
+        C-->>A: previous English answer
+    else cache miss
+        A->>O: SYSTEM_PROMPT + evidence block
+        O-->>A: grounded English answer
+        A->>C: store · TTL 24 h
+    end
+    A->>N: translate answer to lang
+    A->>X: replace code-mixed agri terms
+    A-->>F: answer + sources + guardrail flags
+  </pre></div>
+
+  <h2>Notes</h2>
+  <div class="legend">
+  <ul>
+    <li><b>Single points of failure:</b> Ollama (all generation) and the three index files (all retrieval). The API degrades softly — <code>/health</code> reports <code>index_ready</code> and <code>ollama_ready</code> instead of crashing.</li>
+    <li><b>Trust boundary:</b> the browser is untrusted — pydantic validates the body, and <code>/transcribe</code> checks empty/size/type/duration <i>before</i> the Whisper model can even load.</li>
+    <li><b>The glossary is post-processing, not prompting</b> — a deterministic regex layer fixes code-mixing that a 3B model reliably fumbles, and it costs zero tokens.</li>
+    <li><b>Positional contract:</b> FAISS row <code>i</code> = line <code>i</code> of <code>meta.jsonl</code>; the offline build must write both in one pass or metadata silently misaligns.</li>
+    <li><b>Latency profile:</b> 1–3 s English, 30–160 s multilingual — translation is two NLLB passes on CPU; the cache absorbs repeat questions where possible.</li>
+  </ul>
+  </div>
+
+  <div class="foot">Built from the code with the architecture-diagram skill conventions · 2026-12 · sources: <code>docs/diagrams/architecture.mmd</code></div>
+</div>
+
+<script>
+  const dark = !window.matchMedia("(prefers-color-scheme: light)").matches;
+  mermaid.initialize({
+    startOnLoad: true,
+    theme: dark ? "dark" : "neutral",
+    securityLevel: "loose",
+    flowchart: { htmlLabels: true, curve: "basis" },
+    sequence: { mirrorActors: false },
+  });
+</script>
+</body>
+</html>
