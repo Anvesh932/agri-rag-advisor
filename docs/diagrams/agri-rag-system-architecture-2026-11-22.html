@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Agri-RAG Advisor — System Architecture</title>
+    <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+    <script>mermaid.initialize({ startOnLoad: true, theme: 'dark' });</script>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 1200px; margin: 2rem auto;
+             background: #1e1e2e; color: #cdd6f4; padding: 0 1rem; }
+      .controls { margin-bottom: 1rem; }
+      button { padding: 0.5rem 1rem; margin-right: 0.5rem; margin-bottom: 0.5rem;
+               cursor: pointer; border-radius: 8px; border: 1px solid #45475a;
+               background: #313244; color: #cdd6f4; }
+      .mermaid { background: #181825; border-radius: 12px; padding: 1rem; }
+      h2 { margin-top: 2rem; }
+      ul li { margin-bottom: 0.4rem; }
+      code { background: #313244; padding: 0.1rem 0.4rem; border-radius: 6px; }
+    </style>
+  </head>
+  <body>
+    <h1>Agri-RAG Advisor — System Architecture</h1>
+    <div class="controls">
+      <button onclick="toggleTheme()">Toggle Theme</button>
+      <button onclick="downloadSVG()">Download SVG</button>
+    </div>
+
+    <div class="mermaid">
+flowchart LR
+  subgraph Client["Client layer"]
+    UI["Browser UI<br/>React + Vite App.jsx"]
+    MIC["MediaRecorder<br/>voice capture"]
+    UI --- MIC
+  end
+
+  subgraph Edge["Edge / delivery"]
+    NG["nginx or Vite proxy<br/>strips /api prefix"]
+  end
+
+  subgraph API["API layer - FastAPI backend"]
+    Q["POST /query"]
+    T["POST /transcribe"]
+    H["GET /health"]
+    Q --- T --- H
+  end
+
+  subgraph Services["Service layer"]
+    TR["NLLB-200 600M<br/>translate hi bn ta to en"]
+    RT["Hybrid Retriever<br/>0.7 FAISS + 0.3 BM25"]
+    GR["Guardrails<br/>temporal - niche - bias scan"]
+    LLM["LLM router<br/>SYSTEM_PROMPT grounding"]
+    GLO["Glossary<br/>22 agri terms back-translation fix"]
+  end
+
+  subgraph Models["Local model runtime"]
+    OL["Ollama<br/>llama3.2-3b - mistral-7b"]
+    WH["faster-whisper small<br/>cpu int8"]
+  end
+
+  subgraph Data["Data stores"]
+    FI[("faiss.index<br/>22874 x 384 IP")]
+    BM[("bm25.pkl")]
+    ME[("meta.jsonl<br/>title year region")]
+    RD[("Redis<br/>answer cache 24h")]
+  end
+
+  subgraph Offline["Offline pipeline - run once"]
+    FETCH["fetch_agris.py<br/>AGRIS ODS South Asia"]
+    PRE["preprocess.py<br/>SpaCy tokenize chunk 200/50"]
+    BUILD["build_faiss_index.py<br/>MiniLM embed + index build"]
+    FETCH --> PRE --> BUILD
+  end
+
+  UI -->|"JSON question lang model region"| NG
+  MIC -->|"webm multipart"| NG
+  NG --> Q
+  NG --> T
+  Q -->|"translate to en"| TR
+  TR --> RETQ["english query"]
+  RETQ --> RT
+  RT -->|"dense"| FI
+  RT -->|"sparse"| BM
+  FI -.->|"row i = line i"| ME
+  RT --> GR
+  GR --> CTX["evidence blocks with title year"]
+  CTX --> LLM
+  LLM -->|"HTTP localhost 11434"| OL
+  LLM -.->|"cache hit skip"| RD
+  LLM -->|"english answer"| BACK["translate en to lang"]
+  BACK --> GLO
+  GLO --> OUT["answer + sources + guardrail flags"]
+  OUT --> UI
+  T --> WH
+  WH --> TXT["transcript into text box<br/>review before submit"]
+  TXT --> UI
+end
+  </div>
+
+  <h2>Component legend</h2>
+  <ul>
+    <li><code>nginx / Vite proxy</code> — serves the static frontend and forwards <code>/api/*</code> to the backend (same job in dev and prod, different implementation).</li>
+    <li><code>NLLB-200-distilled-600M</code> — one multilingual model translates the question to English and the answer back; forced_bos token pins the target language.</li>
+    <li><code>Hybrid Retriever</code> — over-fetches 25 candidates from each leg, min-max normalizes each score list to [0,1], then fuses with 0.7/0.3 weights; agreement between legs boosts rank.</li>
+    <li><code>Guardrails</code> — temporal filter (last 5 years), region/niche mismatch flags, final output bias scan; all transparent flags, never silent drops.</li>
+    <li><code>Ollama</code> — free local inference; the router falls back to <code>llama3.2:3b</code> for registry keys without an Ollama mapping. Auto-started by the API lifespan.</li>
+    <li><code>Redis</code> — pure optimization: cache hit skips a full translate+retrieve+generate cycle; all Redis errors are swallowed.</li>
+    <li><code>Offline pipeline</code> — runs once on data change: fetch (19,562 records) → preprocess (22,874 chunks) → embed + index. The online path never touches it.</li>
+  </ul>
+
+  <h2>Notes</h2>
+  <ul>
+    <li><strong>Trust boundary:</strong> the browser is untrusted — the backend re-validates everything (pydantic models, upload validation in <code>/transcribe</code>).</li>
+    <li><strong>Single points of failure:</strong> Ollama (all generation) and the local indexes (all retrieval). The API degrades softly: <code>/health</code> reports <code>index_ready</code>/<code>ollama_ready</code> instead of crashing.</li>
+    <li><strong>Sync vs async:</strong> every edge on the request path is synchronous; the only async I/O is FastAPI request handling itself. Long generation (30–160 s multilingual) is the known latency cost of local inference.</li>
+    <li><strong>Positional contract:</strong> FAISS index row <code>i</code> ↔ line <code>i</code> of <code>meta.jsonl</code> — metadata alignment depends on the offline build writing both in one pass.</li>
+    <li><strong>Scale path:</strong> exact IndexFlatIP is fine at ~23K vectors (~ms); beyond ~1M switch to HNSW/ANN. The LLM is the real bottleneck, not retrieval.</li>
+  </ul>
+
+  <script>
+    let dark = true;
+    function toggleTheme() {
+      dark = !dark;
+      mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'default' });
+      document.querySelector('.mermaid').removeAttribute('data-processed');
+      mermaid.run();
+    }
+    function downloadSVG() {
+      const svg = document.querySelector('.mermaid svg');
+      if (!svg) return;
+      const blob = new Blob([svg.outerHTML], { type: 'image/svg+xml' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+      a.download = 'agri-rag-architecture.svg'; a.click();
+    }
+  </script>
+</body>
+</html>

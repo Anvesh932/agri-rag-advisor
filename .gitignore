@@ -34,3 +34,9 @@ docs/*.docx
 # MLflow experiment tracking (local file store)
 mlruns/
 mlartifacts/
+
+# graphify cache/internals (keep the html/md/json outputs)
+graphify-out/.graphify_*
+graphify-out/cache/
+graphify-out/manifest.json
+graphify-out/*/ 
